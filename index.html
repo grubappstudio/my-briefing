@@ -540,7 +540,14 @@ function renderNews(id, items) {
     return b.date - a.date;
   });
 
-  rankedItems.slice(0, 5).forEach(item => {
+  const selectedItems = id === "news-national"
+  ? [
+      ...rankedItems.filter(item => item.region === "national").slice(0, 4),
+      ...rankedItems.filter(item => item.region === "world").slice(0, 1)
+    ]
+  : rankedItems.slice(0, 5);
+
+selectedItems.forEach(item => {
     const link = document.createElement("a");
     link.className = "news-item";
     link.href = item.link;
@@ -571,35 +578,153 @@ function renderNews(id, items) {
   });
 }
 
+
+let newsLoadPromise = null;
+
 async function loadNews() {
-  const feeds = {
-    national: [
-      ["https://feeds.bbci.co.uk/news/rss.xml", "BBC News"],
-      ["https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml", "The New York Times"]
-    ],
-    world: [
-      ["https://feeds.bbci.co.uk/news/world/rss.xml", "BBC World"]
-    ],
-    local: [
-      ["https://www.cbs42.com/feed", "CBS 42"],
-      ["https://birminghamwatch.org/feed", "BirminghamWatch"]
-    ],
-    financial: [
-      ["https://www.cnbc.com/id/20910258/device/rss/rss.html", "CNBC Economy"],
-      ["https://www.cnbc.com/id/15839069/device/rss/rss.html", "CNBC Investing"],
-      ["https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20409666", "CNBC Markets"],
-      ["https://www.federalreserve.gov/feeds/press_monetary.xml", "Federal Reserve"]
-    ],
-    positive: [
-      ["https://www.goodnewsnetwork.org/feed/", "Good News Network"],
-      ["https://www.goodnewsnetwork.org/category/news/inspiring/feed/", "Good News Network – Inspiring"],
-      ["https://www.positive.news/feed/", "Positive News"],
-      ["https://reasonstobecheerful.world/feed/", "Reasons to be Cheerful"],
-      ["https://www.cbsnews.com/latest/rss/evening-news-on-the-road", "CBS On the Road"],
-      ["https://www.cbsnews.com/latest/rss/sunday-morning", "CBS Sunday Morning"],
-      ["https://www.cbsnews.com/latest/rss/uplift-full-episodes", "CBS The Uplift"]
-    ]
-  };
+  // Prevent overlapping refreshes from loading the same articles twice.
+  if (newsLoadPromise) return newsLoadPromise;
+
+  newsLoadPromise = (async () => {
+    const feeds = {
+      national: [
+        ["https://feeds.npr.org/1001/rss.xml", "NPR"],
+        ["https://abcnews.com/abcnews/topstories", "ABC News"],
+        ["https://www.cbsnews.com/latest/rss/main", "CBS News"],
+        ["https://feeds.nbcnews.com/nbcnews/public/news", "NBC News"],
+        ["https://www.pbs.org/newshour/feeds/rss/headlines", "PBS NewsHour"],
+        ["https://news.google.com/rss/search?q=when:24h+site:apnews.com&hl=en-US&gl=US&ceid=US:en", "Associated Press"]
+      ],
+
+      world: [
+        ["https://www.theguardian.com/world/rss", "The Guardian"],
+        ["https://www.aljazeera.com/xml/rss/all.xml", "Al Jazeera"],
+        ["https://feeds.skynews.com/feeds/rss/world.xml", "Sky News"],
+        ["https://www.france24.com/en/rss", "France 24"],
+        ["https://rss.dw.com/rdf/rss-en-all", "DW"],
+        ["https://feeds.bbci.co.uk/news/world/rss.xml", "BBC World"]
+      ],
+
+      local: [
+        ["https://www.cbs42.com/feed", "CBS 42"],
+        ["https://birminghamwatch.org/feed", "BirminghamWatch"]
+      ],
+
+      financial: [
+        ["https://www.cnbc.com/id/20910258/device/rss/rss.html", "CNBC Economy"],
+        ["https://www.cnbc.com/id/15839069/device/rss/rss.html", "CNBC Investing"],
+        ["https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20409666", "CNBC Markets"],
+        ["https://www.federalreserve.gov/feeds/press_monetary.xml", "Federal Reserve"]
+      ],
+
+      positive: [
+        ["https://www.goodnewsnetwork.org/feed/", "Good News Network"],
+        ["https://www.goodnewsnetwork.org/category/news/inspiring/feed/", "Good News Network – Inspiring"],
+        ["https://www.positive.news/feed/", "Positive News"],
+        ["https://reasonstobecheerful.world/feed/", "Reasons to be Cheerful"],
+        ["https://www.cbsnews.com/latest/rss/evening-news-on-the-road", "CBS On the Road"],
+        ["https://www.cbsnews.com/latest/rss/sunday-morning", "CBS Sunday Morning"],
+        ["https://www.cbsnews.com/latest/rss/uplift-full-episodes", "CBS The Uplift"]
+      ]
+    };
+
+    // Remove duplicate stories, including slightly different versions
+    // of the same headline from different news organizations.
+    function removeDuplicates(items) {
+      const seenLinks = new Set();
+      const seenTitles = [];
+
+      function normalize(title) {
+        return title
+          .toLowerCase()
+          .replace(/&amp;/g, "and")
+          .replace(/[^a-z0-9\s]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+      }
+
+      function similarTitle(a, b) {
+        const wordsA = new Set(normalize(a).split(" "));
+        const wordsB = new Set(normalize(b).split(" "));
+
+        if (wordsA.size < 5 || wordsB.size < 5) return false;
+
+        const common = [...wordsA].filter(word => wordsB.has(word)).length;
+        const similarity = common / new Set([...wordsA, ...wordsB]).size;
+
+        return similarity >= 0.78;
+      }
+
+      return items.filter(item => {
+        let cleanLink = item.link;
+
+        try {
+          const url = new URL(item.link);
+          url.search = "";
+          url.hash = "";
+          cleanLink = url.href.replace(/\/$/, "");
+        } catch (e) {}
+
+        if (seenLinks.has(cleanLink)) return false;
+
+        if (seenTitles.some(title => similarTitle(title, item.title))) {
+          return false;
+        }
+
+        seenLinks.add(cleanLink);
+        seenTitles.push(item.title);
+
+        return true;
+      });
+    }
+
+    async function collect(list, region, maxAgeHours = 48) {
+      const results = await Promise.allSettled(
+        list.map(([url, source]) => readNewsFeed(url, source))
+      );
+
+      const cutoff = Date.now() - maxAgeHours * 60 * 60 * 1000;
+
+      const items = results
+        .filter(result => result.status === "fulfilled")
+        .flatMap(result => result.value)
+        .filter(item =>
+          item.date instanceof Date &&
+          !Number.isNaN(item.date.getTime()) &&
+          item.date.getTime() >= cutoff &&
+          item.date.getTime() <= Date.now() + 24 * 60 * 60 * 1000
+        )
+        .map(item => ({ ...item, region }))
+        .sort((a, b) => b.date - a.date);
+
+      return removeDuplicates(items);
+    }
+
+    const [national, world, local, financial, positive] =
+      await Promise.all([
+        collect(feeds.national, "national", 48),
+        collect(feeds.world, "world", 48),
+        collect(feeds.local, "local", 48),
+        collect(feeds.financial, "financial", 48),
+        collect(feeds.positive, "positive", 168)
+      ]);
+
+    const combinedNationalWorld = removeDuplicates(
+      [...national, ...world].sort((a, b) => b.date - a.date)
+    );
+
+    renderNews("news-national", combinedNationalWorld);
+    renderNews("news-local", local);
+    renderNews("news-financial", financial);
+    renderNews("news-positive", positive);
+  })();
+
+  try {
+    await newsLoadPromise;
+  } finally {
+    newsLoadPromise = null;
+  }
+}
 
   async function collect(list, maxAgeHours = 48) {
     const results = await Promise.allSettled(
